@@ -207,7 +207,7 @@ class ScreenService : Service() {
     }
 
     private fun onFrame(r: ImageReader) {
-        val wait = 66 - (SystemClock.elapsedRealtime() - lastEncode)
+        val wait = 33 - (SystemClock.elapsedRealtime() - lastEncode)
         if (wait > 0) {
             if (!pending) {
                 pending = true

@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">PhoneCast</string>
+    <string name="a11y_desc">Lets PhoneCast tap, swipe and type on this phone when you control it from your laptop.</string>
 </resources>

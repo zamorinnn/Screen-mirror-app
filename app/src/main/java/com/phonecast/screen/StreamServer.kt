@@ -1,9 +1,14 @@
 package com.phonecast.screen
 
+import android.util.Base64
+import java.io.BufferedInputStream
+import java.io.DataInputStream
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
 import java.net.ServerSocket
 import java.net.Socket
+import java.security.MessageDigest
 import java.util.Collections
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -11,7 +16,12 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
-/** Tiny HTTP server: "/" serves the viewer page, "/stream" serves MJPEG. */
+/**
+ * Tiny HTTP server.
+ *  "/"       viewer page
+ *  "/stream" MJPEG video
+ *  "/ws"     WebSocket carrying touch / key / text input from the browser
+ */
 class StreamServer(
     private val key: String,
     private val onClients: (Int) -> Unit
@@ -91,16 +101,31 @@ class StreamServer(
         }
     }
 
+    private fun readLine(inp: InputStream): String? {
+        val sb = StringBuilder()
+        while (true) {
+            val b = inp.read()
+            if (b < 0) return if (sb.isEmpty()) null else sb.toString()
+            if (b == 10) break
+            if (b != 13) sb.append(b.toChar())
+            if (sb.length > 8192) return null
+        }
+        return sb.toString()
+    }
+
     private fun handle(sock: Socket) {
         sockets.add(sock)
         try {
             sock.soTimeout = 5000
             sock.tcpNoDelay = true
-            val reader = sock.getInputStream().bufferedReader(Charsets.ISO_8859_1)
-            val requestLine = reader.readLine() ?: return
+            val inp = BufferedInputStream(sock.getInputStream(), 4096)
+            val requestLine = readLine(inp) ?: return
+            val headers = HashMap<String, String>()
             while (true) {
-                val line = reader.readLine() ?: break
+                val line = readLine(inp) ?: break
                 if (line.isEmpty()) break
+                val i = line.indexOf(':')
+                if (i > 0) headers[line.substring(0, i).trim().lowercase()] = line.substring(i + 1).trim()
             }
             sock.soTimeout = 0
 
@@ -125,7 +150,14 @@ class StreamServer(
             }
             when (path) {
                 "/" -> respond(os, 200, "OK", "text/html; charset=utf-8", Viewer.HTML.toByteArray())
-                "/stream" -> stream(os)
+                "/stream" -> {
+                    try {
+                        sock.sendBufferSize = 64 * 1024
+                    } catch (_: Exception) {
+                    }
+                    stream(os)
+                }
+                "/ws" -> websocket(os, inp, headers["sec-websocket-key"])
                 "/snapshot" -> {
                     val f = jpeg
                     if (f == null) respond(os, 404, "Not Found", "text/plain", "No frame yet".toByteArray())
@@ -182,6 +214,83 @@ class StreamServer(
             }
         } finally {
             onClients(clients.decrementAndGet())
+        }
+    }
+
+    // ---------- WebSocket (input channel) ----------
+
+    private fun websocket(os: OutputStream, inp: InputStream, wsKey: String?) {
+        if (wsKey == null) return
+        val digest = MessageDigest.getInstance("SHA-1")
+            .digest((wsKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray())
+        val accept = Base64.encodeToString(digest, Base64.NO_WRAP)
+        os.write(
+            ("HTTP/1.1 101 Switching Protocols\r\n" +
+                "Upgrade: websocket\r\n" +
+                "Connection: Upgrade\r\n" +
+                "Sec-WebSocket-Accept: " + accept + "\r\n\r\n").toByteArray()
+        )
+        os.flush()
+        sendFrame(os, 1, (if (ControlService.available()) "c1" else "c0").toByteArray())
+
+        val din = DataInputStream(inp)
+        try {
+            while (running) {
+                val b0 = din.read()
+                if (b0 < 0) break
+                val b1 = din.read()
+                if (b1 < 0) break
+                val opcode = b0 and 0x0F
+                val masked = (b1 and 0x80) != 0
+                var len = (b1 and 0x7F).toLong()
+                if (len == 126L) len = din.readUnsignedShort().toLong()
+                else if (len == 127L) len = din.readLong()
+                if (len < 0 || len > 1_000_000) break
+                val mask = ByteArray(4)
+                if (masked) din.readFully(mask)
+                val payload = ByteArray(len.toInt())
+                din.readFully(payload)
+                if (masked) {
+                    for (i in payload.indices) {
+                        payload[i] = (payload[i].toInt() xor mask[i and 3].toInt()).toByte()
+                    }
+                }
+                if (opcode == 8) break
+                if (opcode == 9) {
+                    sendFrame(os, 10, payload)
+                } else if (opcode == 1) {
+                    val msg = String(payload, Charsets.UTF_8)
+                    if (msg == "?") {
+                        sendFrame(os, 1, (if (ControlService.available()) "c1" else "c0").toByteArray())
+                    } else {
+                        ControlService.handle(msg)
+                    }
+                }
+            }
+        } finally {
+            ControlService.handle("x")
+        }
+    }
+
+    private fun sendFrame(os: OutputStream, opcode: Int, data: ByteArray) {
+        val n = data.size
+        val header = when {
+            n < 126 -> byteArrayOf((0x80 or opcode).toByte(), n.toByte())
+            n < 65536 -> byteArrayOf((0x80 or opcode).toByte(), 126.toByte(), (n shr 8).toByte(), (n and 0xFF).toByte())
+            else -> {
+                val h = ByteArray(10)
+                h[0] = (0x80 or opcode).toByte()
+                h[1] = 127.toByte()
+                for (i in 0..7) h[2 + i] = ((n.toLong() shr (8 * (7 - i))) and 0xFF).toByte()
+                h
+            }
+        }
+        val buf = ByteArray(header.size + n)
+        System.arraycopy(header, 0, buf, 0, header.size)
+        System.arraycopy(data, 0, buf, header.size, n)
+        synchronized(os) {
+            os.write(buf)
+            os.flush()
         }
     }
 }

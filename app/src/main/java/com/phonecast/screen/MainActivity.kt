@@ -13,7 +13,9 @@ import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.net.Uri
 import android.os.Looper
+import android.provider.Settings
 import android.text.SpannableString
 import android.view.Gravity
 import android.view.View
@@ -47,6 +49,7 @@ class MainActivity : Activity() {
     private var linkLabel: TextView? = null
     private var streamBtn: TextView? = null
     private var copyBtn: TextView? = null
+    private var controlLabel: TextView? = null
     private var chips: List<TextView> = emptyList()
 
     private val tick = object : Runnable {
@@ -135,6 +138,7 @@ class MainActivity : Activity() {
         linkLabel = null
         streamBtn = null
         copyBtn = null
+        controlLabel = null
         chips = emptyList()
     }
 
@@ -214,6 +218,26 @@ class MainActivity : Activity() {
         statusLabel = st
         linkLabel = link
 
+        val ctl = panel()
+        val cl = label("Remote control: off", 17f, TEXT, true)
+        controlLabel = cl
+        ctl.addView(cl)
+        ctl.addView(
+            label(
+                "Lets your laptop tap, swipe and type on this phone. Turn on PhoneCast under Accessibility \u2192 Installed apps. If the switch is greyed out: App info \u2192 \u22EE menu \u2192 Allow restricted settings, then try again.",
+                13f, MUTED
+            ), lp(6)
+        )
+        ctl.addView(pill("Open Accessibility settings", true) {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }, lp(14))
+        ctl.addView(pill("Open App info", false) {
+            startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + packageName))
+            )
+        }, lp(10))
+        col.addView(ctl, lp(16))
+
         col.addView(label("Quality", 14f, MUTED), lp(24))
         val row = LinearLayout(this)
         row.orientation = LinearLayout.HORIZONTAL
@@ -268,7 +292,7 @@ class MainActivity : Activity() {
         steps.addView(label("2.  On this phone: Phone \u2192 Start streaming", 16f, TEXT, true), lp(18))
         steps.addView(label("Allow screen capture when Android asks.", 14f, MUTED), lp(4))
         steps.addView(label("3.  Open the link on your laptop", 16f, TEXT, true), lp(18))
-        steps.addView(label("Type it into the browser's address bar. Press Fullscreen on the page for the best view.", 14f, MUTED), lp(4))
+        steps.addView(label("Type it into the browser's address bar. Click and drag with the mouse, type on your keyboard, and use Edit keys to map keys.", 14f, MUTED), lp(4))
         col.addView(steps, lp(20))
 
         col.addView(label("Link for your laptop", 14f, MUTED), lp(24))
@@ -329,6 +353,11 @@ class MainActivity : Activity() {
             it.text = if (running) "Stop streaming" else "Start streaming"
             it.setTextColor(if (running) RED else Color.WHITE)
             it.background = if (running) shape(Color.TRANSPARENT, 30, RED) else shape(RED, 30)
+        }
+        controlLabel?.let {
+            val on = ControlService.available()
+            it.text = if (on) "Remote control: ON" else "Remote control: off"
+            it.setTextColor(if (on) RED else TEXT)
         }
         copyBtn?.visibility = if (running && urls.isNotEmpty()) View.VISIBLE else View.GONE
     }
